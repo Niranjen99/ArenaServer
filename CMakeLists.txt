@@ -34,6 +34,7 @@ add_library(arena_core
   src/arena/version.cpp
   src/arena/util/sha1.cpp
   src/arena/util/base64.cpp
+  src/arena/ws/handshake.cpp
   src/arena/net/socket.cpp
   src/arena/net/tcp_server.cpp
 )
