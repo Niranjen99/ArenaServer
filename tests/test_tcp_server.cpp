@@ -1,11 +1,8 @@
-#include <arpa/inet.h>
 #include <fcntl.h>
-#include <netinet/in.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 
-#include <cerrno>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -14,77 +11,18 @@
 #include "arena/net/fd.hpp"
 #include "arena/net/socket.hpp"
 #include "arena/net/tcp_server.hpp"
+#include "test_helpers.hpp"
 
 using arena::net::Fd;
 using arena::net::TcpServer;
+using test::connect_to;
+using test::recv_exact;
+using test::send_all;
+using test::ServerThread;
 
 namespace {
 
 bool is_open(int fd) { return ::fcntl(fd, F_GETFD) != -1; }
-
-// Runs a server on a free port in a background thread for the length of a test.
-class ServerThread {
-public:
-    ServerThread() : thread_([this] { server_.run(); }) {}
-    ~ServerThread() {
-        server_.stop();
-        thread_.join();
-    }
-    std::uint16_t port() const { return server_.port(); }
-
-private:
-    TcpServer server_{0};
-    std::thread thread_;
-};
-
-// A blocking client socket with a 5 second receive timeout, so a broken server fails the test
-// instead of hanging it.
-Fd connect_to(std::uint16_t port) {
-    Fd fd{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
-    if (!fd) {
-        ADD_FAILURE() << "socket: " << errno;
-        return fd;
-    }
-    timeval timeout{5, 0};
-    ::setsockopt(fd.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons(port);
-    if (::connect(fd.get(), reinterpret_cast<const sockaddr*>(&addr), sizeof addr) < 0) {
-        ADD_FAILURE() << "connect: " << errno;
-        fd.reset();
-    }
-    return fd;
-}
-
-bool send_all(int fd, const std::string& data) {
-    std::size_t done = 0;
-    while (done < data.size()) {
-        const ssize_t n = ::send(fd, data.data() + done, data.size() - done, MSG_NOSIGNAL);
-        if (n <= 0) {
-            return false;
-        }
-        done += static_cast<std::size_t>(n);
-    }
-    return true;
-}
-
-// Reads exactly `size` bytes, or fewer if the connection closes or the timeout expires.
-std::string recv_exact(int fd, std::size_t size) {
-    std::string data(size, '\0');
-    std::size_t done = 0;
-    while (done < size) {
-        const ssize_t n = ::recv(fd, data.data() + done, size - done, 0);
-        if (n <= 0) {
-            break;
-        }
-        done += static_cast<std::size_t>(n);
-    }
-    data.resize(done);
-    return data;
-}
 
 }  // namespace
 
@@ -210,4 +148,23 @@ TEST(TcpServer, LargeMessageSurvivesPartialWrites) {
     EXPECT_TRUE(sent);
     ASSERT_EQ(echoed.size(), message.size());
     EXPECT_TRUE(echoed == message);
+}
+
+TEST(TcpServer, HandlerCanCloseAfterItsReplyIsSent) {
+    // A handler that answers once and then asks to close. The reply must arrive in full
+    // before the server hangs up.
+    class ByeHandler final : public arena::net::ConnectionHandler {
+    public:
+        bool on_data(std::string_view, std::string& out) override {
+            out = std::string(1'000'000, 'b');  // bigger than the socket buffers
+            return false;
+        }
+    };
+    ServerThread server{[] { return std::make_unique<ByeHandler>(); }};
+    Fd client = connect_to(server.port());
+    ASSERT_TRUE(client);
+
+    ASSERT_TRUE(send_all(client.get(), "hi"));
+    EXPECT_EQ(recv_exact(client.get(), 1'000'000), std::string(1'000'000, 'b'));
+    EXPECT_TRUE(test::closed_by_peer(client.get()));
 }

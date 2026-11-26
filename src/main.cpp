@@ -7,6 +7,7 @@
 
 #include "arena/net/tcp_server.hpp"
 #include "arena/version.hpp"
+#include "arena/ws/echo_handler.hpp"
 
 namespace {
 
@@ -38,12 +39,13 @@ int main(int argc, char** argv) {
     }
 
     try {
-        arena::net::TcpServer server(static_cast<std::uint16_t>(port), /*log=*/true);
+        arena::net::TcpServer server(static_cast<std::uint16_t>(port), arena::ws::make_echo_handler,
+                                     /*log=*/true);
         g_server = &server;
         std::signal(SIGINT, on_signal);
         std::signal(SIGTERM, on_signal);
 
-        std::printf("ArenaServer %s: echo server listening on port %u\n",
+        std::printf("ArenaServer %s: WebSocket echo server listening on port %u\n",
                     std::string(arena::version()).c_str(), static_cast<unsigned>(server.port()));
         std::fflush(stdout);
         server.run();

@@ -8,7 +8,9 @@
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <memory>
 #include <system_error>
+#include <utility>
 
 #include "arena/net/socket.hpp"
 
@@ -22,14 +24,29 @@ namespace {
 
 constexpr std::size_t kReadChunk = 64 * 1024;
 constexpr int kMaxEvents = 256;
+constexpr std::uint32_t kIn = EPOLLIN;
+constexpr std::uint32_t kOut = EPOLLOUT;
+
+class EchoHandler final : public ConnectionHandler {
+public:
+    bool on_data(std::string_view in, std::string& out) override {
+        out.append(in);
+        return true;
+    }
+};
 
 }  // namespace
 
-TcpServer::TcpServer(std::uint16_t port, bool log)
+std::unique_ptr<ConnectionHandler> make_echo_handler() {
+    return std::make_unique<EchoHandler>();
+}
+
+TcpServer::TcpServer(std::uint16_t port, HandlerFactory factory, bool log)
     : listen_fd_(listen_tcp(port)),
       epoll_fd_(::epoll_create1(EPOLL_CLOEXEC)),
       wake_fd_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)),
       port_(local_port(listen_fd_.get())),
+      factory_(std::move(factory)),
       log_(log) {
     if (!epoll_fd_) {
         throw_errno("epoll_create1");
@@ -111,8 +128,8 @@ void TcpServer::accept_clients() {
             return;
         }
         const int fd = client.get();
-        watch(fd, EPOLLIN, EPOLL_CTL_ADD);
-        conns_.emplace(fd, Connection{std::move(client), {}, 0, false});
+        watch(fd, kIn, EPOLL_CTL_ADD);
+        conns_.emplace(fd, Connection{std::move(client), factory_(), {}, 0, kIn, false});
         if (log_) {
             std::fprintf(stderr, "client connected (fd %d), clients: %zu\n", fd, conns_.size());
         }
@@ -125,7 +142,10 @@ void TcpServer::on_readable(Connection& conn) {
     std::array<char, kReadChunk> buf;
     const ssize_t n = ::recv(conn.fd.get(), buf.data(), buf.size(), 0);
     if (n > 0) {
-        conn.out.append(buf.data(), static_cast<std::size_t>(n));
+        const std::string_view in(buf.data(), static_cast<std::size_t>(n));
+        if (!conn.handler->on_data(in, conn.out)) {
+            conn.closing = true;
+        }
         flush(conn);
         return;
     }
@@ -150,11 +170,10 @@ void TcpServer::flush(Connection& conn) {
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             // The kernel send buffer is full (the client reads slower than we write).
-            // Keep the rest and ask epoll to tell us when there is room again.
-            if (!conn.want_write) {
-                watch(conn.fd.get(), EPOLLIN | EPOLLOUT, EPOLL_CTL_MOD);
-                conn.want_write = true;
-            }
+            // Keep the rest and ask epoll to tell us when there is room again. A closing
+            // connection stops reading: its handler is done, and level-triggered EPOLLIN
+            // would keep firing for data we will never use.
+            set_events(conn, (conn.closing ? 0u : kIn) | kOut);
             return;
         }
         close_connection(conn.fd.get());  // EPIPE, ECONNRESET, ...
@@ -165,9 +184,17 @@ void TcpServer::flush(Connection& conn) {
     // "writable" on every loop and spin the CPU.
     conn.out.clear();
     conn.sent = 0;
-    if (conn.want_write) {
-        watch(conn.fd.get(), EPOLLIN, EPOLL_CTL_MOD);
-        conn.want_write = false;
+    if (conn.closing) {
+        close_connection(conn.fd.get());
+        return;
+    }
+    set_events(conn, kIn);
+}
+
+void TcpServer::set_events(Connection& conn, std::uint32_t events) {
+    if (conn.events != events) {
+        watch(conn.fd.get(), events, EPOLL_CTL_MOD);
+        conn.events = events;
     }
 }
 

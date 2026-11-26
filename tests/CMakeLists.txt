@@ -17,6 +17,8 @@ add_executable(arena_tests
   test_sha1_base64.cpp
   test_ws_handshake.cpp
   test_ws_frame.cpp
+  test_ws_connection.cpp
+  test_ws_server.cpp
 )
 target_link_libraries(arena_tests PRIVATE arena_core arena_options GTest::gtest_main)
 

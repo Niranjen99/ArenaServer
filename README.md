@@ -4,7 +4,7 @@
 
 A real-time multiplayer game server in C++20 for Linux: one server process decides where every player is, and browsers connect to it over WebSockets to play a small top-down arena game.
 
-**Status: work in progress.** Only the project skeleton exists so far (build, tests, CI). See the [Roadmap](#roadmap).
+**Status: work in progress.** The server is currently a WebSocket echo server: the network layer and the WebSocket protocol are done, the game comes next. See the [Roadmap](#roadmap).
 
 **Tech stack:** C++20, Linux (`epoll`, `timerfd`), CMake, GoogleTest, GitHub Actions. The server itself has no third-party dependencies.
 
@@ -25,7 +25,15 @@ Build, test and run:
 cmake -S . -B build
 cmake --build build -j
 ctest --test-dir build --output-on-failure
-./build/arena_server
+./build/arena_server            # listens on port 9000 (--port N to change)
+```
+
+To try it, open any browser's developer console (F12) and run:
+
+```js
+const ws = new WebSocket("ws://localhost:9000");
+ws.onmessage = (e) => console.log("echo:", e.data);
+ws.onopen = () => ws.send("hello arena");
 ```
 
 From a Windows Command Prompt, the same through WSL:
@@ -50,6 +58,9 @@ ctest --test-dir build-asan --output-on-failure
 src/
   main.cpp         the server executable
   arena/           everything else, built as a library so tests can link it
+    net/           epoll TCP server, sockets, file descriptor ownership
+    ws/            WebSocket handshake, frames, per-client protocol state
+    util/          SHA-1, base64, UTF-8 validation (written by hand)
 tests/             GoogleTest unit tests
 .github/workflows/ CI: gcc and clang, sanitizers on
 ```
@@ -57,8 +68,8 @@ tests/             GoogleTest unit tests
 ## Roadmap
 
 - [x] Project skeleton: CMake build, unit tests, CI
-- [ ] TCP server on `epoll` with non-blocking sockets
-- [ ] WebSocket handshake and framing, written by hand
+- [x] TCP server on `epoll` with non-blocking sockets
+- [x] WebSocket handshake and framing, written by hand
 - [ ] Game world with a fixed tick rate
 - [ ] Message format and the browser client
 - [ ] Walls, coins and a scoreboard
