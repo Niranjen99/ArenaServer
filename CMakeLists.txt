@@ -32,6 +32,8 @@ endif()
 # Everything except main() lives in this library, so the tests can link against it.
 add_library(arena_core
   src/arena/version.cpp
+  src/arena/util/sha1.cpp
+  src/arena/util/base64.cpp
   src/arena/net/socket.cpp
   src/arena/net/tcp_server.cpp
 )
